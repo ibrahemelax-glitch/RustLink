@@ -459,7 +459,7 @@ fn handle_event(node: &Node, event: NodeEvent) {
                     PairingFailure::Declined => "Declined on the phone.".into(),
                     PairingFailure::Expired => "Pairing code expired. Try again.".into(),
                     PairingFailure::Unreachable => "Could not reach phone on this network.".into(),
-                    PairingFailure::NotPairing => "Open LinkLite on your phone to pair.".into(),
+                    PairingFailure::NotPairing => "Open Rust Link on your phone to pair.".into(),
                     PairingFailure::Other(s) => s,
                 };
                 notify_pairing_ui(PairingUiState::Failed { message });

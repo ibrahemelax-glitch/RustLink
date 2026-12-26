@@ -123,7 +123,7 @@ fn paint(hwnd: HWND) {
         );
         theme::draw_text(
             mem,
-            "Open LinkLite on your phone and scan this code.",
+            "Open Rust Link on your phone and scan this code.",
             RECT { left: 28, top: 52, right: rc.right - 28, bottom: 76 },
             f_body,
             theme::MUTED,

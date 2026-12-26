@@ -94,3 +94,79 @@ jobs:
           name: rustlink-windows-x64
           path: target/package/RustLink-0.1.0-x64-setup.exe
           retention-days: 14
+
+  android:
+    name: Rust Link (Android arm64-v8a signed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain and arm64 target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-ndk
+        run: cargo install --locked cargo-ndk --version 4.1.2
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          cmdline-tools-version: "16111833"
+          packages: "platforms;android-37.0 ndk;30.0.16248370 build-tools;37.0.0"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Unit tests and lint
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug -Pnectarlink.abis=arm64-v8a
+
+      - name: Print Lint report on failure
+        if: failure()
+        run: |
+          if [ -f android/app/build/reports/lint-results-debug.txt ]; then
+            cat android/app/build/reports/lint-results-debug.txt
+          fi
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "::error::ANDROID_KEYSTORE secret is not set"; exit 1; fi
+          printf '%s' "$KEYSTORE" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Build signed release APK (arm64-v8a)
+        working-directory: android
+        env:
+          RUSTLINK_KEYSTORE: ${{ runner.temp }}/release.jks
+          RAW_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export RUSTLINK_KEYSTORE_PASSWORD="$(printf '%s' "$RAW_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          ./gradlew --no-daemon assembleRelease -Pnectarlink.abis=arm64-v8a
+
+      - name: Verify APK signature and stage artifact
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk"
+          ver=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          mkdir -p out
+          cp "$apk" "out/RustLink-${ver}-arm64-v8a-release.apk"
+          ls -lh out/
+
+      - name: Clean up signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustlink-android-arm64
+          path: out/*.apk
+          retention-days: 14

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Rust Link monochrome adaptive icon mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="100" android:viewportHeight="100">
+    <group android:pivotX="50" android:pivotY="50" android:rotation="-38" android:scaleX="0.62" android:scaleY="0.62">
+        <path
+            android:pathData="M24,35 H49 A15,15 0 0 1 64,50 V50 A15,15 0 0 1 49,65 H24 A15,15 0 0 1 9,50 V50 A15,15 0 0 1 24,35 Z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="10.0"
+            android:fillColor="#00000000" />
+        <path
+            android:pathData="M51,35 H76 A15,15 0 0 1 91,50 V50 A15,15 0 0 1 76,65 H51 A15,15 0 0 1 36,50 V50 A15,15 0 0 1 51,35 Z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="10.0"
+            android:fillColor="#00000000" />
+    </group>
+</vector>

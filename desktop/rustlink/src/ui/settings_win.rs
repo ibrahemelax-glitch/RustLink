@@ -253,7 +253,7 @@ fn paint(hwnd: HWND) {
                     theme::round_box(mem, empty, 10, theme::SURFACE, theme::BORDER);
                     theme::draw_text(
                         mem,
-                        "No paired phones yet. Click \"Pair Phone (QR)\" and scan from LinkLite Android.",
+                        "No paired phones yet. Click \"Pair Phone (QR)\" and scan from Rust Link Android.",
                         RECT { left: empty.left + 16, top: empty.top, right: empty.right - 16, bottom: empty.bottom },
                         f_sub,
                         theme::MUTED,
