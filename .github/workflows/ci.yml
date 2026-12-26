@@ -41,6 +41,7 @@ jobs:
         run: ./scripts/install-nsis.ps1
 
       - name: Package NSIS installer
+        id: pkg
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -48,6 +49,8 @@ jobs:
           Copy-Item target\release\rustlink.exe target\stage\rustlink.exe -Force
           Copy-Item target\release\rustlink_shellmenu.dll target\stage\rustlink_shellmenu.dll -Force
           Copy-Item assets\rustlink.ico target\stage\rustlink.ico -Force
+          Write-Host ('Raw rustlink.exe: {0:N0} bytes' -f (Get-Item target\stage\rustlink.exe).Length)
+          Write-Host ('Raw rustlink_shellmenu.dll: {0:N0} bytes' -f (Get-Item target\stage\rustlink_shellmenu.dll).Length)
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
           if (-not $makensis) { $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
           & $makensis '/DVERSION=0.1.0' '/DSTAGE=..\..\target\stage' '/DICON=..\..\assets\rustlink.ico' '/DOUTFILE=..\..\target\package\RustLink-0.1.0-x64-setup.exe' desktop\installer\rustlink.nsi
@@ -55,14 +58,18 @@ jobs:
           Get-Item target\package\RustLink-0.1.0-x64-setup.exe | Select-Object FullName, Length
 
       - name: Smoke install & uninstall
-        timeout-minutes: 3
+        timeout-minutes: 2
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Resolve-Path 'target\package\RustLink-0.1.0-x64-setup.exe').Path
-          Write-Host "Installing $setup silently..."
-          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Silent install timed out after 60s' }
+          Write-Host "Launching $setup /S via Process.Start (UseShellExecute=false)..."
+          $psi = [System.Diagnostics.ProcessStartInfo]::new($setup, '/S')
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          Write-Host "Installer PID=$($p.Id)"
+          if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Silent install timed out after 45s' }
+          Write-Host "Installer exited: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)" }
           $exe = 'C:\Program Files\RustLink\rustlink.exe'
           $dll = 'C:\Program Files\RustLink\rustlink_shellmenu.dll'
@@ -72,13 +79,17 @@ jobs:
           Write-Host ('Installed EXE size: {0:N0} bytes' -f (Get-Item $exe).Length)
           Write-Host ('Installed DLL size: {0:N0} bytes' -f (Get-Item $dll).Length)
           Write-Host 'Uninstalling silently...'
-          $u = Start-Process -FilePath 'C:\Program Files\RustLink\uninstall.exe' -ArgumentList '/S' -PassThru
-          if (-not $u.WaitForExit(60000)) { $u.Kill(); throw 'Silent uninstall timed out after 60s' }
+          $upsi = [System.Diagnostics.ProcessStartInfo]::new('C:\Program Files\RustLink\uninstall.exe', '/S')
+          $upsi.UseShellExecute = $false
+          $u = [System.Diagnostics.Process]::Start($upsi)
+          Write-Host "Uninstaller PID=$($u.Id)"
+          if (-not $u.WaitForExit(45000)) { $u.Kill(); throw 'Silent uninstall timed out after 45s' }
           Start-Sleep -Seconds 3
           if (Test-Path $exe) { throw "Uninstall left $exe behind" }
           Write-Host 'Smoke install/uninstall passed.'
 
       - uses: actions/upload-artifact@v4
+        if: steps.pkg.outcome == 'success'
         with:
           name: rustlink-windows-x64
           path: target/package/RustLink-0.1.0-x64-setup.exe
