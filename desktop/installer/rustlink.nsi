@@ -3,7 +3,7 @@
 
 Unicode true
 ManifestDPIAware true
-SetCompressor /SOLID zlib
+SetCompressor /SOLID lzma
 
 !include "MUI2.nsh"
 !include "x64.nsh"
