@@ -470,7 +470,7 @@ mod com {
             unsafe {
                 let command: IExplorerCommand = factory.CreateInstance(None).unwrap();
                 assert_eq!(command.GetCanonicalName().unwrap(), CLSID_NECTARLINK_SEND_MENU);
-                assert!(text(command.GetIcon(None).unwrap()).ends_with("nectarlink-desktop.exe,0"));
+                assert!(text(command.GetIcon(None).unwrap()).ends_with("rustlink.exe,0"));
             }
             let other = GUID::from_u128(1);
             let mut raw = std::ptr::null_mut();
