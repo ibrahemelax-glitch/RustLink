@@ -1089,6 +1089,7 @@ impl MirrorStream {
                         Ok(Some(count)) => {
                             let rate = pacer.as_mut().and_then(|p| p.reported(Instant::now(), count));
                             if let Some(rate) = rate {
+                                tracing::debug!(rate_kbps = rate / 1000, "mirror pacer drain complete");
                                 measured.store(rate.max(1), Ordering::Release);
                             }
                             continue;

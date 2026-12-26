@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
@@ -49,6 +50,7 @@ internal class ScreenEncoder(
     @Volatile private var keyframeWanted = false
     @Volatile private var resizeWanted = false
     @Volatile private var size: Size = screenSize()
+    @Volatile private var currentBitrate: Int = bitrate.coerceAtLeast(1)
 
     private data class Size(val width: Int, val height: Int, val dpi: Int)
 
@@ -127,10 +129,50 @@ internal class ScreenEncoder(
         // The parameter sets, sent again with each keyframe so the PC can
         // start from any of them.
         var parameters = ByteArray(0)
+        val maxBitrate = bitrate.coerceAtLeast(1)
+        val minBitrate = MIN_BITRATE.coerceAtMost(maxBitrate)
+        var lastKeyframeReqAt = 0L
+        var lastDropAt = SystemClock.elapsedRealtime()
+        var lastStatsAt = lastDropAt
+        var sentFrames = 0
+        var keyFrames = 0
+        var dropEvents = 0
+        var lastMeasuredBps = 0L
         while (running && !resizeWanted) {
-            if (keyframeWanted) {
+            val now = SystemClock.elapsedRealtime()
+            val measured = stream.linkRate().toLong()
+            if (measured > 0L) {
+                lastMeasuredBps = measured
+                lastDropAt = now
+                val target = ((measured * 3L) / 4L).coerceIn(minBitrate.toLong(), maxBitrate.toLong()).toInt()
+                if (target < currentBitrate) {
+                    applyBitrate(codec, target, "adapt-down measured=${measured / 1000}kbps")
+                }
+            } else if (currentBitrate < maxBitrate && now - lastDropAt >= RECOVERY_INTERVAL_MS) {
+                lastDropAt = now
+                val raised = ((currentBitrate.toLong() * 115L) / 100L).coerceAtMost(maxBitrate.toLong()).toInt()
+                if (raised > currentBitrate) {
+                    applyBitrate(codec, raised, "ramp-up")
+                }
+            }
+            if (keyframeWanted && (lastKeyframeReqAt == 0L || now - lastKeyframeReqAt >= KEYFRAME_MIN_GAP_MS)) {
                 keyframeWanted = false
-                codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+                lastKeyframeReqAt = now
+                runCatching {
+                    codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+                }.onFailure { Log.w(TAG, "sync frame request failed", it) }
+            }
+            if (now - lastStatsAt >= STATS_INTERVAL_MS) {
+                val elapsedSec = ((now - lastStatsAt).coerceAtLeast(1L)) / 1000.0
+                Log.i(
+                    TAG,
+                    "encoder stats sent_fps=${String.format(java.util.Locale.US, "%.1f", sentFrames / elapsedSec)} keys=$keyFrames drops=$dropEvents bitrate_kbps=${currentBitrate / 1000} link_kbps=${lastMeasuredBps / 1000}",
+                )
+                lastStatsAt = now
+                sentFrames = 0
+                keyFrames = 0
+                dropEvents = 0
+                lastMeasuredBps = 0L
             }
             val index = codec.dequeueOutputBuffer(info, WAIT_US)
             if (index < 0) continue
@@ -154,22 +196,38 @@ internal class ScreenEncoder(
             )
             when (result) {
                 // A video stream never drops without asking for a keyframe.
-                MirrorSendResult.NEED_KEYFRAME, MirrorSendResult.DROPPED -> keyframeWanted = true
+                MirrorSendResult.NEED_KEYFRAME, MirrorSendResult.DROPPED -> {
+                    dropEvents++
+                    keyframeWanted = true
+                }
                 MirrorSendResult.CLOSED -> return true
-                MirrorSendResult.QUEUED -> {}
+                MirrorSendResult.QUEUED -> {
+                    sentFrames++
+                    if (key) keyFrames++
+                }
             }
         }
         return !running
+    }
+
+    private fun applyBitrate(codec: MediaCodec, target: Int, reason: String) {
+        currentBitrate = target
+        runCatching {
+            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, target) })
+            Log.i(TAG, "bitrate -> ${target / 1000}kbps ($reason)")
+        }.onFailure {
+            Log.w(TAG, "bitrate update failed", it)
+        }
     }
 
     private fun createEncoder(name: String, size: Size): Encoder {
         val mime = mimeForCodec(name)
         val format = MediaFormat.createVideoFormat(mime, size.width, size.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            // Keyframes when the PC asks; a short periodic interval ensures fast recovery.
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            // Keyframes on demand + moderate periodic interval so Wi-Fi isn't hit with huge IDR spikes.
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5)
             // A still screen still sends now and then, so the PC isn't stale.
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             // Real time, no reordering.
@@ -215,6 +273,10 @@ internal class ScreenEncoder(
     companion object {
         private const val TAG = "ScreenEncoder"
         private const val WAIT_US = 50_000L
+        private const val MIN_BITRATE = 750_000
+        private const val KEYFRAME_MIN_GAP_MS = 1_000L
+        private const val RECOVERY_INTERVAL_MS = 6_000L
+        private const val STATS_INTERVAL_MS = 5_000L
         private val hevcDecoderSupported by lazy(LazyThreadSafetyMode.PUBLICATION) {
             runCatching {
                 android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)

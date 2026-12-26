@@ -91,7 +91,7 @@ impl Default for TransportTuning {
         // Room for a file transfer to keep the link busy through Wi-Fi's
         // latency spikes (the QUIC defaults suit ~100 Mbit/s at 100 ms).
         TransportTuning {
-            congestion: Congestion::NewReno,
+            congestion: Congestion::Cubic,
             stream_window: 16 << 20,
             connection_window: 32 << 20,
         }
@@ -815,7 +815,7 @@ mod tests {
     fn transport_overrides_parse_and_bad_values_keep_the_defaults() {
         let default = TransportTuning::default();
         assert_eq!(TransportTuning::parse(None, None), default);
-        assert_eq!(default.congestion, Congestion::NewReno);
+        assert_eq!(default.congestion, Congestion::Cubic);
         assert_eq!(TransportTuning::parse(Some("cubic"), None).congestion, Congestion::Cubic);
         assert_eq!(TransportTuning::parse(Some(" BBR3 "), None).congestion, Congestion::Bbr3);
         assert_eq!(TransportTuning::parse(Some("bbr"), None).congestion, Congestion::Bbr3);

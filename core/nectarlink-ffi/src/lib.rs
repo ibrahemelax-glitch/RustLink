@@ -1282,6 +1282,11 @@ impl MirrorStream {
         }
     }
 
+    /// Latest measured link capacity in bits per second after congestion drain, or `0` if unchanged.
+    pub fn link_rate(&self) -> u64 {
+        self.0.link_rate().unwrap_or(0)
+    }
+
     /// Ends the stream (`close` frees the object, as for every object).
     pub fn end(&self) {
         self.0.close();

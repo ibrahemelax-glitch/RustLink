@@ -332,9 +332,10 @@ fn paint(hwnd: HWND) {
                 draw_toggle_row(mem, 1, "Keep Phone Awake", "Prevent the phone screen from locking during active mirroring", cfg.mirror_stay_awake, f_lbl, f_sub);
                 draw_toggle_row(mem, 2, "HEVC (H.265) Hardware Decode", "Use Intel UHD hardware H.265 when available (off = force H.264)", cfg.mirror_hevc, f_lbl, f_sub);
                 let qual_lbl = match cfg.mirror_max_size {
-                    ..=1280 => "Quality: Smooth (1280px · 4 Mbps)",
-                    1281..=1920 => "Quality: Balanced (1920px · 8 Mbps)",
-                    _ => "Quality: Sharp (2560px · 16 Mbps)",
+                    ..=960 => "Quality: Low (960px · 2 Mbps)",
+                    961..=1280 => "Quality: Smooth (1280px · 3 Mbps)",
+                    1281..=1920 => "Quality: Balanced (1920px · 6 Mbps)",
+                    _ => "Quality: Sharp (2560px · 12 Mbps)",
                 };
                 let q_btn = RECT { left: SIDE_W + 24, top: 280, right: SIDE_W + 330, bottom: 320 };
                 theme::round_box(mem, q_btn, 8, theme::ELEVATED, theme::ACCENT);
@@ -509,9 +510,10 @@ fn on_click(hwnd: HWND, x: i32, y: i32) {
             } else if theme::pt_in(RECT { left: SIDE_W + 24, top: 280, right: SIDE_W + 330, bottom: 320 }, x, y) {
                 let next = settings::update(&data_dir, |s| {
                     match s.mirror_max_size {
-                        ..=1280 => { s.mirror_max_size = 1920; s.mirror_bitrate = 8_000_000; }
-                        1281..=1920 => { s.mirror_max_size = 2560; s.mirror_bitrate = 16_000_000; }
-                        _ => { s.mirror_max_size = 1280; s.mirror_bitrate = 4_000_000; }
+                        ..=960 => { s.mirror_max_size = 1280; s.mirror_bitrate = 3_000_000; }
+                        961..=1280 => { s.mirror_max_size = 1920; s.mirror_bitrate = 6_000_000; }
+                        1281..=1920 => { s.mirror_max_size = 2560; s.mirror_bitrate = 12_000_000; }
+                        _ => { s.mirror_max_size = 960; s.mirror_bitrate = 2_000_000; }
                     }
                 });
                 core_svc::apply_settings(&next);

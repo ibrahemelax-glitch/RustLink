@@ -46,11 +46,11 @@ impl Default for Settings {
             clipboard_history: true,
             password_sync: false,
             localsend_enabled: true,
-            mirror_audio: true,
+            mirror_audio: false,
             mirror_hevc: true,
-            mirror_max_size: 1920,
-            mirror_fps: 60,
-            mirror_bitrate: 8_000_000,
+            mirror_max_size: 1280,
+            mirror_fps: 30,
+            mirror_bitrate: 3_000_000,
             mirror_stay_awake: false,
             send_menu_enabled: true,
             autostart: false,
@@ -99,7 +99,7 @@ impl Settings {
             31..=60 => 60,
             _ => 60,
         };
-        self.mirror_bitrate = self.mirror_bitrate.clamp(2_000_000, 20_000_000);
+        self.mirror_bitrate = self.mirror_bitrate.clamp(1_000_000, 20_000_000);
         self
     }
 
@@ -165,5 +165,8 @@ mod tests {
         assert_eq!(loaded.device_name, "My Rig");
         assert_eq!(loaded.mirror_fps, 60);
         assert_eq!(loaded.mirror_bitrate, 20_000_000);
+        let low = Settings { mirror_bitrate: 500_000, ..Default::default() }.sanitized();
+        assert_eq!(low.mirror_bitrate, 1_000_000);
+        assert!(!Settings::default().mirror_audio);
     }
 }
