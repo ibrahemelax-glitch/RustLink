@@ -94,14 +94,36 @@ pub fn drain_launch_request(data_dir: &Path) {
     }
 }
 
-fn main() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .try_init();
+fn init_logging(data_dir: &Path) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let log_path = data_dir.join("rustlink.log");
+    let too_big = std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 2 * 1024 * 1024);
+    let file_opt = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(too_big)
+        .append(!too_big)
+        .open(&log_path)
+        .ok();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    if let Some(file) = file_opt {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+}
 
+fn main() {
     let args = parse_args();
     let data_dir = settings::default_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
+    init_logging(&data_dir);
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting Rust Link");
 
     let instance = match win::single_instance::acquire(&data_dir) {
         Ok(win::single_instance::Instance::Primary(p)) => p,

@@ -330,17 +330,18 @@ fn paint(hwnd: HWND) {
                 // Mirror tab
                 draw_toggle_row(mem, 0, "Mirror Audio", "Stream phone audio to PC speakers while mirror window is open", cfg.mirror_audio, f_lbl, f_sub);
                 draw_toggle_row(mem, 1, "Keep Phone Awake", "Prevent the phone screen from locking during active mirroring", cfg.mirror_stay_awake, f_lbl, f_sub);
+                draw_toggle_row(mem, 2, "HEVC (H.265) Hardware Decode", "Use Intel UHD hardware H.265 when available (off = force H.264)", cfg.mirror_hevc, f_lbl, f_sub);
                 let qual_lbl = match cfg.mirror_max_size {
                     ..=1280 => "Quality: Smooth (1280px · 4 Mbps)",
                     1281..=1920 => "Quality: Balanced (1920px · 8 Mbps)",
                     _ => "Quality: Sharp (2560px · 16 Mbps)",
                 };
-                let q_btn = RECT { left: SIDE_W + 24, top: 222, right: SIDE_W + 330, bottom: 262 };
+                let q_btn = RECT { left: SIDE_W + 24, top: 280, right: SIDE_W + 330, bottom: 320 };
                 theme::round_box(mem, q_btn, 8, theme::ELEVATED, theme::ACCENT);
                 theme::draw_text(mem, qual_lbl, q_btn, f_btn, theme::TEXT, true);
 
                 let fps_lbl = format!("Max FPS: {} (click to toggle 30/60)", cfg.mirror_fps);
-                let fps_btn = RECT { left: SIDE_W + 24, top: 276, right: SIDE_W + 330, bottom: 316 };
+                let fps_btn = RECT { left: SIDE_W + 24, top: 332, right: SIDE_W + 330, bottom: 372 };
                 theme::round_box(mem, fps_btn, 8, theme::ELEVATED, theme::BORDER);
                 theme::draw_text(mem, &fps_lbl, fps_btn, f_btn, theme::TEXT, true);
 
@@ -348,10 +349,10 @@ fn paint(hwnd: HWND) {
                 theme::draw_text(
                     mem,
                     &format!(
-                        "Decoder: Direct3D 11 Hardware (H.264: yes · HEVC: {})",
+                        "Renderer: D3D11 SwapChain GPU (H.264: yes · HEVC HW: {})",
                         if hw_hevc { "yes" } else { "no" }
                     ),
-                    RECT { left: SIDE_W + 24, top: 338, right: WIN_W - 28, bottom: 364 },
+                    RECT { left: SIDE_W + 24, top: 392, right: WIN_W - 28, bottom: 416 },
                     f_sub,
                     theme::MUTED,
                     false,
@@ -359,7 +360,7 @@ fn paint(hwnd: HWND) {
                 theme::draw_text(
                     mem,
                     "Right-click inside the mirror window sends Android Back.",
-                    RECT { left: SIDE_W + 24, top: 364, right: WIN_W - 28, bottom: 388 },
+                    RECT { left: SIDE_W + 24, top: 416, right: WIN_W - 28, bottom: 440 },
                     f_sub,
                     theme::MUTED,
                     false,
@@ -502,7 +503,10 @@ fn on_click(hwnd: HWND, x: i32, y: i32) {
             } else if theme::pt_in(toggle_row_rect(1), x, y) {
                 let next = settings::update(&data_dir, |s| s.mirror_stay_awake = !s.mirror_stay_awake);
                 core_svc::apply_settings(&next);
-            } else if theme::pt_in(RECT { left: SIDE_W + 24, top: 222, right: SIDE_W + 330, bottom: 262 }, x, y) {
+            } else if theme::pt_in(toggle_row_rect(2), x, y) {
+                let next = settings::update(&data_dir, |s| s.mirror_hevc = !s.mirror_hevc);
+                core_svc::apply_settings(&next);
+            } else if theme::pt_in(RECT { left: SIDE_W + 24, top: 280, right: SIDE_W + 330, bottom: 320 }, x, y) {
                 let next = settings::update(&data_dir, |s| {
                     match s.mirror_max_size {
                         ..=1280 => { s.mirror_max_size = 1920; s.mirror_bitrate = 8_000_000; }
@@ -511,7 +515,7 @@ fn on_click(hwnd: HWND, x: i32, y: i32) {
                     }
                 });
                 core_svc::apply_settings(&next);
-            } else if theme::pt_in(RECT { left: SIDE_W + 24, top: 276, right: SIDE_W + 330, bottom: 316 }, x, y) {
+            } else if theme::pt_in(RECT { left: SIDE_W + 24, top: 332, right: SIDE_W + 330, bottom: 372 }, x, y) {
                 let next = settings::update(&data_dir, |s| {
                     s.mirror_fps = if s.mirror_fps >= 60 { 30 } else { 60 };
                 });

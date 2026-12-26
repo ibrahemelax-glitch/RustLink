@@ -18,7 +18,7 @@ use nectarlink_core::{
     Battery, ConnectionPath, DeviceId, DeviceInfo, DeviceKind, Direction, LinkState, LocalSendPeer,
     MIRROR_HEVC, MIRROR_LISTEN, MIRROR_LISTEN_ASK, MIRROR_SCREEN, MIRROR_VIEW, MIRROR_VOLUME,
     MirrorInput, MirrorSink, MirrorStart, Node, NodeConfig, NodeEvent, Notification, PairedDevice,
-    PairingEvent, PairingFailure, Platform, TransferState,
+    PairingEvent, PairingFailure, Platform, PowerLevel, TransferState,
 };
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -330,7 +330,7 @@ fn compute_capabilities() -> Vec<String> {
         MIRROR_LISTEN_ASK.into(),
         MIRROR_VOLUME.into(),
     ];
-    if win::h264::Decoder::supports_hardware("hevc") {
+    if settings::get().mirror_hevc && win::h264::Decoder::supports_hardware("hevc") {
         caps.push(MIRROR_HEVC.into());
     }
     caps
@@ -417,6 +417,13 @@ pub fn apply_settings(next: &settings::Settings) {
     if let Some(n) = node() {
         let _ = n.set_clipboard_history_enabled(next.clipboard_history);
         let _ = n.set_localsend_enabled(next.localsend_enabled);
+        let caps = compute_capabilities();
+        get().runtime.spawn({
+            let n = n.clone();
+            async move {
+                n.update_power(PowerLevel::NotApplicable, caps).await;
+            }
+        });
         sync_send_menu(&n);
         let mut snap = get().snapshot.write().unwrap_or_else(|e| e.into_inner());
         snap.own_name = next.device_name.clone();
