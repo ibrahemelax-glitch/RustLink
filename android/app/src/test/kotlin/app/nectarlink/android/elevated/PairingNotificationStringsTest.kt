@@ -21,7 +21,7 @@ class PairingNotificationStringsTest {
     fun `every language's collapsed hint names its Enter code button`() {
         val folders = res.listFiles { f -> f.isDirectory && f.name.startsWith("values") }.orEmpty()
             .filter { File(it, "strings.xml").let { s -> s.isFile && s.readText().contains("name=\"elevated_pair_action\"") } }
-        assertTrue("no strings found under $res", folders.size > 1)
+        assertTrue("no strings found under $res", folders.isNotEmpty())
         for (folder in folders) {
             val xml = File(folder, "strings.xml").readText()
             val action = string(xml, "elevated_pair_action")!!

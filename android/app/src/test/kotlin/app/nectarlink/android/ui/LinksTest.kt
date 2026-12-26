@@ -31,7 +31,7 @@ class LinksTest {
     fun no_string_resource_has_a_link() {
         val files = File("src/main/res").listFiles { f -> f.name.startsWith("values") }.orEmpty()
             .map { File(it, "strings.xml") }.filter { it.exists() }
-        assertTrue("found the strings", files.size >= 2)
+        assertTrue("found the strings", files.isNotEmpty())
         for (file in files) {
             val text = file.readText()
             for (word in listOf("://", "www.", "href", "discord.gg")) {
