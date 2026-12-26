@@ -276,7 +276,7 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
             Packet::Audio(pcm) => {
                 if !MUTED.load(Ordering::Relaxed) {
                     if let Some(p) = &audio_player {
-                        p.play(pcm);
+                        p.push(pcm);
                     }
                 }
             }

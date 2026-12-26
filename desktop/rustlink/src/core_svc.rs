@@ -2,6 +2,8 @@
 //! Core Tokio runtime hosting `nectarlink_core::Node`, bridging protocol events
 //! to Windows clipboard, notifications, file transfers, Explorer menu, and UI windows.
 
+#![allow(unsafe_code)]
+
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -16,7 +18,7 @@ use nectarlink_core::{
     Battery, ConnectionPath, DeviceId, DeviceInfo, DeviceKind, Direction, LinkState, LocalSendPeer,
     MIRROR_HEVC, MIRROR_LISTEN, MIRROR_LISTEN_ASK, MIRROR_SCREEN, MIRROR_VIEW, MIRROR_VOLUME,
     MirrorInput, MirrorSink, MirrorStart, Node, NodeConfig, NodeEvent, Notification, PairedDevice,
-    PairingEvent, PairingFailure, Platform, PowerLevel, TransferState,
+    PairingEvent, PairingFailure, Platform, TransferState,
 };
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -105,7 +107,7 @@ impl Snapshot {
             };
             if let Some(bat) = &dev.battery {
                 let chg = if bat.charging { "+" } else { "" };
-                return format!("{} · {} ({}%{chg})", dev.name, link_lbl, bat.percent);
+                return format!("{} · {} ({}%{chg})", dev.name, link_lbl, bat.level);
             }
             return format!("{} · {link_lbl}", dev.name);
         }
@@ -314,7 +316,7 @@ fn device_info(name: String) -> DeviceInfo {
         os: "windows".into(),
         os_ver: "10".into(),
         model: None,
-        accent: Some("#ce422b".into()),
+        accent: Some(0x00CE_422B),
         screen: None,
         install_id: None,
     }
@@ -674,12 +676,16 @@ fn on_local_clipboard(clip: Clip) {
     };
     let rt = &get().runtime;
     match clip {
-        Clip::Text(text) => {
+        Clip::Text { text, html, rtf } => {
             if was_just_remote_clip(&text) || text.is_empty() {
                 return;
             }
             rt.spawn(async move {
-                let _ = n.send_clipboard(target, text).await;
+                if html.is_some() || rtf.is_some() {
+                    let _ = n.send_clipboard_rich(target, text, html, rtf).await;
+                } else {
+                    let _ = n.send_clipboard(target, text).await;
+                }
             });
         }
         Clip::Image(img) if s.clipboard_images => {
@@ -767,7 +773,7 @@ pub fn start_pairing_qr() {
     };
     svc.runtime.spawn(async move {
         match n.pairing_start_qr().await {
-            Ok(uri) => notify_pairing_ui(PairingUiState::ShowingQr { uri: uri.to_string() }),
+            Ok(uri) => notify_pairing_ui(PairingUiState::ShowingQr { uri: uri.to_uri() }),
             Err(e) => notify_pairing_ui(PairingUiState::Failed { message: e.to_string() }),
         }
     });
