@@ -2620,6 +2620,7 @@ fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
     der_tlv(0x03, &body)
 }
 
+#[allow(deprecated)]
 fn build_server_tls_config(identity: &LocalSendIdentity) -> Result<ServerConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cert = CertificateDer::from(identity.cert_der.clone());
@@ -2632,6 +2633,7 @@ fn build_server_tls_config(identity: &LocalSendIdentity) -> Result<ServerConfig>
         .map_err(|e| Error::Internal(e.to_string()))
 }
 
+#[allow(deprecated)]
 fn build_client_tls_config() -> Result<ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(LocalSendCertVerifier(provider.clone()));
