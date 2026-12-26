@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+1 ICON "../../assets/rustlink.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Rust Link Contributors\0"
+      VALUE "FileDescription", "Rust Link\0"
+      VALUE "FileVersion", "0.1.0.0\0"
+      VALUE "InternalName", "rustlink\0"
+      VALUE "LegalCopyright", "GPL-3.0-or-later\0"
+      VALUE "OriginalFilename", "rustlink.exe\0"
+      VALUE "ProductName", "Rust Link\0"
+      VALUE "ProductVersion", "0.1.0\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END

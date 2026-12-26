@@ -1,0 +1,78 @@
+name: Rust Link CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Rust Link (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        run: cargo clippy -p rustlink -p rustlink-shellmenu --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test -p rustlink -p rustlink-shellmenu
+
+      - name: Release build
+        run: cargo build --release -p rustlink -p rustlink-shellmenu
+
+      - name: Install NSIS
+        shell: pwsh
+        run: ./scripts/install-nsis.ps1
+
+      - name: Package NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path target\stage, target\package | Out-Null
+          Copy-Item target\release\rustlink.exe target\stage\rustlink.exe -Force
+          Copy-Item target\release\rustlink_shellmenu.dll target\stage\rustlink_shellmenu.dll -Force
+          Copy-Item assets\rustlink.ico target\stage\rustlink.ico -Force
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $makensis) { $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
+          & $makensis '/DVERSION=0.1.0' '/DSTAGE=..\..\target\stage' '/DICON=..\..\assets\rustlink.ico' '/DOUTFILE=..\..\target\package\RustLink-0.1.0-x64-setup.exe' desktop\installer\rustlink.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+          Get-Item target\package\RustLink-0.1.0-x64-setup.exe | Select-Object FullName, Length
+
+      - name: Smoke install & uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Resolve-Path 'target\package\RustLink-0.1.0-x64-setup.exe').Path
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          $exe = 'C:\Program Files\RustLink\rustlink.exe'
+          $dll = 'C:\Program Files\RustLink\rustlink_shellmenu.dll'
+          if (-not (Test-Path $exe)) { throw "Missing installed exe: $exe" }
+          if (-not (Test-Path $dll)) { throw "Missing installed dll: $dll" }
+          if (-not (Test-Path 'HKLM:\Software\Classes\*\shell\RustLink')) { throw 'Missing Explorer context menu key' }
+          Write-Host ('Installed EXE size: {0:N0} bytes' -f (Get-Item $exe).Length)
+          Start-Process -FilePath 'C:\Program Files\RustLink\uninstall.exe' -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 2
+          if (Test-Path $exe) { throw "Uninstall left $exe behind" }
+          Write-Host 'Smoke install/uninstall passed.'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustlink-windows-x64
+          path: target/package/RustLink-0.1.0-x64-setup.exe
+          retention-days: 14
