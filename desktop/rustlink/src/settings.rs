@@ -152,10 +152,12 @@ mod tests {
     #[test]
     fn round_trips_and_sanitizes() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Settings::default();
-        s.device_name = "  My Rig  ".into();
-        s.mirror_fps = 144;
-        s.mirror_bitrate = 999_999_999;
+        let s = Settings {
+            device_name: "  My Rig  ".into(),
+            mirror_fps: 144,
+            mirror_bitrate: 999_999_999,
+            ..Default::default()
+        };
         s.save(dir.path()).unwrap();
         let loaded = Settings::load(dir.path());
         assert_eq!(loaded.device_name, "My Rig");

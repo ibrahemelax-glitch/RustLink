@@ -51,7 +51,7 @@ const TRANSFER_GROUP: &str = "rustlink-transfer";
 pub enum PairingUiState {
     Idle,
     ShowingQr { uri: String },
-    ConfirmSas { peer: DeviceId, code: String },
+    ConfirmSas { #[allow(dead_code)] peer: DeviceId, code: String },
     Paired { name: String },
     Failed { message: String },
 }
@@ -718,10 +718,10 @@ fn on_toast_event(ev: ToastEvent) {
             if let Some(p) = path {
                 if action == TOAST_OPEN_FILE {
                     let _ = std::process::Command::new("explorer").arg(&p).spawn();
-                } else if action == TOAST_OPEN_DIR {
-                    if let Some(parent) = p.parent() {
-                        win::open_folder(parent);
-                    }
+                } else if action == TOAST_OPEN_DIR
+                    && let Some(parent) = p.parent()
+                {
+                    win::open_folder(parent);
                 }
             }
         }
@@ -927,12 +927,12 @@ pub fn rotate_mirror(peer: DeviceId, landscape: bool) {
 }
 
 pub fn shutdown() {
-    if let Some(svc) = try_get() {
-        if let Some(n) = svc.node.get().cloned() {
-            svc.runtime.block_on(async {
-                n.shutdown().await;
-            });
-        }
+    if let Some(svc) = try_get()
+        && let Some(n) = svc.node.get().cloned()
+    {
+        svc.runtime.block_on(async {
+            n.shutdown().await;
+        });
     }
 }
 

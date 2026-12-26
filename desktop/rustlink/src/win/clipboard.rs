@@ -9,6 +9,7 @@
 //! or else as a bitmap (converted to PNG off the clipboard thread), and
 //! written as a bitmap with alpha, plus PNG when that's what arrived.
 
+#![allow(dead_code)]
 use std::{
     ffi::OsString,
     hash::{DefaultHasher, Hash, Hasher},

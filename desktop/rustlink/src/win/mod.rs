@@ -55,7 +55,7 @@ pub fn reg_string(hive: HKEY, subkey: &str, value: &str) -> Option<String> {
     // SAFETY: size query only.
     let status =
         unsafe { RegGetValueW(hive, &subkey, &value, RRF_RT_REG_SZ, None, None, Some(&mut size)) };
-    if status != ERROR_SUCCESS || size < 2 || size > 65_536 {
+    if status != ERROR_SUCCESS || !(2..=65_536).contains(&size) {
         return None;
     }
     let mut buf = vec![0u16; (size as usize / 2) + 1];

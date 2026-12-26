@@ -8,6 +8,7 @@
 //! drops the oldest sound when it piles up, so the sound stays in step
 //! with the picture.
 
+#![allow(dead_code)]
 use std::{
     collections::VecDeque,
     sync::{

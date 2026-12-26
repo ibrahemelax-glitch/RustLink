@@ -92,7 +92,7 @@ pub fn write(phones: &[(DeviceId, String)]) -> windows::core::Result<()> {
             }
             .is_ok()
             {
-                let _ = set(k, "", REG_SZ, &[label.clone()]);
+                let _ = set(k, "", REG_SZ, std::slice::from_ref(&label));
                 let _ = set(k, "Icon", REG_SZ, &[format!("{exe_s},0")]);
                 // SAFETY: closes key opened above.
                 unsafe { let _ = RegCloseKey(k); }
@@ -115,7 +115,7 @@ pub fn write(phones: &[(DeviceId, String)]) -> windows::core::Result<()> {
             }
             .is_ok()
             {
-                let _ = set(ck, "", REG_SZ, &[cmd.clone()]);
+                let _ = set(ck, "", REG_SZ, std::slice::from_ref(&cmd));
                 // SAFETY: closes key opened above.
                 unsafe { let _ = RegCloseKey(ck); }
             }

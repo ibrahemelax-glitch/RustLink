@@ -274,10 +274,10 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                 };
             }
             Packet::Audio(pcm) => {
-                if !MUTED.load(Ordering::Relaxed) {
-                    if let Some(p) = &audio_player {
-                        p.push(pcm);
-                    }
+                if !MUTED.load(Ordering::Relaxed)
+                    && let Some(p) = &audio_player
+                {
+                    p.push(pcm);
                 }
             }
             Packet::AudioEnd => audio_player = None,
@@ -499,12 +499,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_CHAR => {
-            if let Some(peer) = active_device() {
-                if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                    if !ch.is_control() {
-                        core_svc::send_mirror_input(peer, MirrorInput::Text { text: ch.to_string() });
-                    }
-                }
+            if let Some(peer) = active_device()
+                && let Some(ch) = char::from_u32(wparam.0 as u32)
+                && !ch.is_control()
+            {
+                core_svc::send_mirror_input(peer, MirrorInput::Text { text: ch.to_string() });
             }
             LRESULT(0)
         }

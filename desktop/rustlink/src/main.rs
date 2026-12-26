@@ -74,10 +74,10 @@ pub fn drain_launch_request(data_dir: &Path) {
     if val.get("settings").and_then(|v| v.as_bool()).unwrap_or(false) {
         ui::settings_win::open();
     }
-    if val.get("mirror").and_then(|v| v.as_bool()).unwrap_or(false) {
-        if let Some(dev) = core_svc::snapshot().primary_online() {
-            ui::mirror_win::open(dev.id, &dev.name);
-        }
+    if val.get("mirror").and_then(|v| v.as_bool()).unwrap_or(false)
+        && let Some(dev) = core_svc::snapshot().primary_online()
+    {
+        ui::mirror_win::open(dev.id, &dev.name);
     }
     if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
         let paths: Vec<PathBuf> = files
@@ -109,8 +109,7 @@ fn main() {
             if args.open_pair || args.open_settings || args.open_mirror || !args.send_files.is_empty() {
                 write_launch_request(&data_dir, &args);
             } else {
-                let mut wake_args = CliArgs::default();
-                wake_args.open_settings = true;
+                let wake_args = CliArgs { open_settings: true, ..Default::default() };
                 write_launch_request(&data_dir, &wake_args);
             }
             win::single_instance::wake(&data_dir);
