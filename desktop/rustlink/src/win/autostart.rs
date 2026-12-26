@@ -3,6 +3,7 @@
 //! without opening it first: a value under the user's `Run` key that starts
 //! it in the tray.
 
+#![allow(dead_code)]
 use std::path::Path;
 
 use windows::{

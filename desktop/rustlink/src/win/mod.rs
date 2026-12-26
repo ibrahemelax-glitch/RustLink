@@ -48,6 +48,7 @@ pub fn with_com<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Reads a `REG_SZ` string value from `hive\subkey\value`.
+#[allow(dead_code)]
 pub fn reg_string(hive: HKEY, subkey: &str, value: &str) -> Option<String> {
     let subkey = HSTRING::from(subkey);
     let value = HSTRING::from(value);
