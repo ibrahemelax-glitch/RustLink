@@ -55,19 +55,26 @@ jobs:
           Get-Item target\package\RustLink-0.1.0-x64-setup.exe | Select-Object FullName, Length
 
       - name: Smoke install & uninstall
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Resolve-Path 'target\package\RustLink-0.1.0-x64-setup.exe').Path
-          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          Write-Host "Installing $setup silently..."
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Silent install timed out after 60s' }
+          if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)" }
           $exe = 'C:\Program Files\RustLink\rustlink.exe'
           $dll = 'C:\Program Files\RustLink\rustlink_shellmenu.dll'
           if (-not (Test-Path $exe)) { throw "Missing installed exe: $exe" }
           if (-not (Test-Path $dll)) { throw "Missing installed dll: $dll" }
           if (-not (Test-Path 'HKLM:\Software\Classes\*\shell\RustLink')) { throw 'Missing Explorer context menu key' }
           Write-Host ('Installed EXE size: {0:N0} bytes' -f (Get-Item $exe).Length)
-          Start-Process -FilePath 'C:\Program Files\RustLink\uninstall.exe' -ArgumentList '/S' -Wait
-          Start-Sleep -Seconds 2
+          Write-Host ('Installed DLL size: {0:N0} bytes' -f (Get-Item $dll).Length)
+          Write-Host 'Uninstalling silently...'
+          $u = Start-Process -FilePath 'C:\Program Files\RustLink\uninstall.exe' -ArgumentList '/S' -PassThru
+          if (-not $u.WaitForExit(60000)) { $u.Kill(); throw 'Silent uninstall timed out after 60s' }
+          Start-Sleep -Seconds 3
           if (Test-Path $exe) { throw "Uninstall left $exe behind" }
           Write-Host 'Smoke install/uninstall passed.'
 

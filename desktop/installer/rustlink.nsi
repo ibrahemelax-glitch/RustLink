@@ -34,6 +34,9 @@ OutFile "${OUTFILE}"
 InstallDir "$PROGRAMFILES64\RustLink"
 InstallDirRegKey HKLM "Software\RustLink" "InstallDir"
 RequestExecutionLevel admin
+SilentUnInstall silent
+ShowInstDetails nevershow
+ShowUninstDetails nevershow
 Icon "${ICON}"
 UninstallIcon "${ICON}"
 
@@ -70,9 +73,11 @@ FunctionEnd
 
 Section "Rust Link" SecMain
   SectionIn RO
+  SetShellVarContext all
 
   ; Stop any running copy cleanly before overwriting binaries.
-  nsExec::ExecToStack 'taskkill /IM ${APP_EXE} /F'
+  nsExec::Exec /TIMEOUT=5000 'taskkill /F /IM ${APP_EXE}'
+  Pop $0
 
   SetOutPath "$INSTDIR"
   File "${STAGE}\${APP_EXE}"
@@ -109,14 +114,19 @@ Section "Rust Link" SecMain
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
 
   ; Windows Firewall rule (allows LAN mDNS + QUIC + LocalSend)
-  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
-  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow program="$INSTDIR\${APP_EXE}" enable=yes profile=private,public'
+  nsExec::Exec /TIMEOUT=5000 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
+  Pop $0
+  nsExec::Exec /TIMEOUT=5000 'netsh advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow program="$INSTDIR\${APP_EXE}" enable=yes profile=private,public'
+  Pop $0
 SectionEnd
 
 Section "Uninstall"
   SetRegView 64
-  nsExec::ExecToStack 'taskkill /IM ${APP_EXE} /F'
-  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
+  SetShellVarContext all
+  nsExec::Exec /TIMEOUT=5000 'taskkill /F /IM ${APP_EXE}'
+  Pop $0
+  nsExec::Exec /TIMEOUT=5000 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
+  Pop $0
 
   ; Remove Explorer menu & COM entries
   DeleteRegKey HKLM "Software\Classes\*\shell\RustLink"
