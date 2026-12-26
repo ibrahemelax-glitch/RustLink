@@ -2,13 +2,16 @@
 //! On-demand native Win32 + Direct3D 11 + IDXGISwapChain1 phone screen mirror
 //! window (zero GPU/RAM footprint when closed).
 //!
-//! - Uses `Decoder::new_gpu(codec)` so Intel UHD decodes H.264/HEVC/AV1 in hardware
-//!   (and falls back to software automatically when available).
-//! - Renders decoded NV12 GPU surfaces directly onto a child HWND's flip-discard
-//!   `IDXGISwapChain1` via `ID3D11VideoProcessorBlt` (zero CPU readback!), with
-//!   automatic GDI `StretchDIBits` fallback when decoding in software.
-//! - Shares ONE `Arc<SinkHandle>` and decode thread across both `mirror_sink()`
-//!   calls (video + audio) made by `nectarlink-core`.
+//! Architecture (aligned with `scrcpy` and `LinkLite` low-latency design):
+//! - Audio NEVER shares the video queue: `audio()` feeds WASAPI `Player::push`
+//!   directly on its own lock-free-bounded ring thread.
+//! - Video uses a dedicated small queue (`VIDEO_BACKLOG = 12`); `Config` uses
+//!   blocking `send()` so format headers are never dropped; `Full` drops ask
+//!   the phone for a fresh keyframe (throttled to 500 ms).
+//! - Decodes via `Decoder::new_gpu(codec)` (Intel UHD hardware H.264/HEVC/AV1)
+//!   and blits NV12 surfaces straight into a `FLIP_DISCARD` `IDXGISwapChain1`
+//!   with `SetMaximumFrameLatency(1)` (zero CPU readback), falling back to GDI
+//!   `StretchDIBits` automatically if hardware rendering is unavailable.
 
 #![allow(unsafe_code)]
 
@@ -16,7 +19,7 @@ use std::{
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     time::{Duration, Instant},
@@ -51,8 +54,9 @@ use windows::{
                     DXGI_RATIONAL, DXGI_SAMPLE_DESC,
                 },
                 DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-                DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter,
-                IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
+                DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIDevice1,
+                IDXGIFactory2, IDXGISwapChain1,
             },
             Gdi::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint,
@@ -67,7 +71,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, MoveWindow,
-                RegisterClassW, SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow,
+                RegisterClassW, SW_HIDE, SW_SHOW, SetForegroundWindow, SetWindowTextW, ShowWindow,
                 WINDOW_EX_STYLE, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
                 WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
@@ -92,14 +96,13 @@ use crate::{
 const TOOLBAR_H: i32 = 44;
 const INIT_W: i32 = 420;
 const INIT_H: i32 = 860;
+const VIDEO_BACKLOG: usize = 12;
 const KEYFRAME_THROTTLE: Duration = Duration::from_millis(500);
+const STATS_EVERY: Duration = Duration::from_secs(5);
 
-enum Packet {
+enum VideoMsg {
     Config(MirrorConfig),
     Frame { keyframe: bool, time_us: u64, data: Vec<u8> },
-    AudioConfig(MirrorAudioConfig),
-    Audio(Vec<u8>),
-    AudioEnd,
     End,
 }
 
@@ -111,7 +114,7 @@ struct MirrorFrame {
 
 struct MirrorRuntime {
     device: DeviceId,
-    tx: SyncSender<Packet>,
+    video_tx: SyncSender<VideoMsg>,
     sink: Arc<SinkHandle>,
     alive: Arc<AtomicBool>,
 }
@@ -121,6 +124,7 @@ static VIDEO_HWND: AtomicIsize = AtomicIsize::new(0);
 static RUNTIME: Mutex<Option<MirrorRuntime>> = Mutex::new(None);
 static LATEST_FRAME: Mutex<Option<MirrorFrame>> = Mutex::new(None);
 static STATUS_TEXT: Mutex<Option<String>> = Mutex::new(None);
+static PHONE_NAME: Mutex<Option<String>> = Mutex::new(None);
 static VIDEO_RECT: Mutex<RECT> = Mutex::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
 static TOUCH_DOWN: AtomicBool = AtomicBool::new(false);
 static MUTED: AtomicBool = AtomicBool::new(false);
@@ -128,56 +132,87 @@ static LANDSCAPE: AtomicBool = AtomicBool::new(false);
 static GPU_ACTIVE: AtomicBool = AtomicBool::new(false);
 static VIEW_W: AtomicU32 = AtomicU32::new(INIT_W as u32);
 static VIEW_H: AtomicU32 = AtomicU32::new((INIT_H - TOOLBAR_H) as u32);
+static DROPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 struct SinkHandle {
-    tx: SyncSender<Packet>,
+    peer: DeviceId,
+    video_tx: SyncSender<VideoMsg>,
+    audio: Mutex<Option<Player>>,
     alive: Arc<AtomicBool>,
+    last_kf_req: Mutex<Instant>,
+}
+
+impl SinkHandle {
+    fn request_keyframe(&self) {
+        let mut last = self.last_kf_req.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() >= KEYFRAME_THROTTLE {
+            *last = Instant::now();
+            drop(last);
+            core_svc::request_mirror_keyframe(self.peer);
+        }
+    }
 }
 
 impl MirrorSink for SinkHandle {
     fn config(&self, config: MirrorConfig) {
-        if self.alive.load(Ordering::Relaxed) {
-            tracing::info!(
-                codec = %config.codec,
-                width = config.width,
-                height = config.height,
-                "mirror video config received"
-            );
-            let _ = self.tx.try_send(Packet::Config(config));
+        if !self.alive.load(Ordering::Relaxed) {
+            return;
         }
+        tracing::info!(
+            codec = %config.codec,
+            width = config.width,
+            height = config.height,
+            "mirror video config received"
+        );
+        // Never drop format config: decoder cannot run without it.
+        let _ = self.video_tx.send(VideoMsg::Config(config));
     }
 
     fn packet(&self, keyframe: bool, time_us: u64, data: Vec<u8>) {
         if !self.alive.load(Ordering::Relaxed) {
             return;
         }
-        if let Err(TrySendError::Full(_)) = self.tx.try_send(Packet::Frame { keyframe, time_us, data })
-        {
-            tracing::debug!("mirror packet queue full; dropping frame");
+        match self.video_tx.try_send(VideoMsg::Frame { keyframe, time_us, data }) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Full(_)) => {
+                DROPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+                self.request_keyframe();
+            }
         }
     }
 
     fn ended(&self) {
         tracing::info!("mirror video stream ended");
         self.alive.store(false, Ordering::Release);
-        let _ = self.tx.try_send(Packet::End);
+        *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = self.video_tx.try_send(VideoMsg::End);
     }
 
     fn audio_config(&self, config: MirrorAudioConfig) {
-        if self.alive.load(Ordering::Relaxed) {
-            tracing::info!(rate = config.rate, channels = config.channels, "mirror audio config");
-            let _ = self.tx.try_send(Packet::AudioConfig(config));
-        }
+        tracing::info!(rate = config.rate, channels = config.channels, "mirror audio config");
+        let player = if settings::get().mirror_audio {
+            Player::start(config.rate, u16::from(config.channels))
+                .inspect_err(|e| tracing::warn!(error = %e, "mirror audio failed"))
+                .ok()
+        } else {
+            None
+        };
+        *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = player;
     }
 
     fn audio(&self, _time_us: u64, data: Vec<u8>) {
-        if self.alive.load(Ordering::Relaxed) {
-            let _ = self.tx.try_send(Packet::Audio(data));
+        // Audio bypasses the video queue completely so PCM bursts can never drop keyframes.
+        if !self.alive.load(Ordering::Relaxed) || MUTED.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(p) = self.audio.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            p.push(data);
         }
     }
 
     fn audio_ended(&self) {
-        let _ = self.tx.try_send(Packet::AudioEnd);
+        *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -200,9 +235,12 @@ impl SwapChainPresenter {
         output_size: (u32, u32),
     ) -> windows::core::Result<Self> {
         let output_size = (output_size.0.max(2), output_size.1.max(2));
-        // SAFETY: builds a flip-discard swapchain on the decoder's own D3D11 device.
+        // SAFETY: builds a low-latency flip-discard swapchain on the decoder's D3D11 device.
         let swap_chain = unsafe {
             let dxgi_dev: IDXGIDevice = device.cast()?;
+            if let Ok(dxgi_dev1) = device.cast::<IDXGIDevice1>() {
+                let _ = dxgi_dev1.SetMaximumFrameLatency(1);
+            }
             let adapter: IDXGIAdapter = dxgi_dev.GetAdapter()?;
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -254,7 +292,7 @@ impl SwapChainPresenter {
                     target.0,
                     target.1,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
-                    windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+                    DXGI_SWAP_CHAIN_FLAG(0),
                 )?;
             }
             self.output_size = target;
@@ -271,7 +309,6 @@ impl SwapChainPresenter {
             self.input_size = (src_desc.Width, src_desc.Height);
         }
 
-        // Aspect-fit letterbox rectangle inside target.
         let fw = visible.0.max(1) as f32;
         let fh = visible.1.max(1) as f32;
         let aw = target.0 as f32;
@@ -413,10 +450,26 @@ fn set_status(msg: impl Into<String>) {
     *STATUS_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.into());
     let raw = OPEN_HWND.load(Ordering::Acquire);
     if raw != 0 {
-        // SAFETY: invalidates parent window so updated status message paints.
         unsafe {
             let _ = InvalidateRect(Some(HWND(raw as *mut _)), None, false);
         }
+    }
+}
+
+fn set_title_stats(w: u32, h: u32, fps: f32, gpu: bool) {
+    let raw = OPEN_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let name = PHONE_NAME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| "Phone".into());
+    let mode = if gpu { "GPU" } else { "SW" };
+    let title = win::to_wide(&format!("{name} — {w}×{h} · {fps:.0} fps · {mode}"));
+    unsafe {
+        let _ = SetWindowTextW(HWND(raw as *mut _), PCWSTR(title.as_ptr()));
     }
 }
 
@@ -430,17 +483,25 @@ fn ensure_runtime(device: DeviceId) -> Arc<SinkHandle> {
     }
     if let Some(old) = guard.take() {
         old.alive.store(false, Ordering::Release);
-        let _ = old.tx.try_send(Packet::End);
+        *old.sink.audio.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = old.video_tx.try_send(VideoMsg::End);
     }
 
-    let (tx, rx) = mpsc::sync_channel::<Packet>(32);
+    let (video_tx, rx) = mpsc::sync_channel::<VideoMsg>(VIDEO_BACKLOG);
     let alive = Arc::new(AtomicBool::new(true));
-    let sink = Arc::new(SinkHandle { tx: tx.clone(), alive: alive.clone() });
+    let sink = Arc::new(SinkHandle {
+        peer: device,
+        video_tx: video_tx.clone(),
+        audio: Mutex::new(None),
+        alive: alive.clone(),
+        last_kf_req: Mutex::new(Instant::now() - KEYFRAME_THROTTLE),
+    });
     let alive_worker = alive.clone();
+    let sink_worker = sink.clone();
     let _ = std::thread::Builder::new()
         .name("rustlink-mirror-decode".into())
-        .spawn(move || decode_loop(device, rx, alive_worker));
-    *guard = Some(MirrorRuntime { device, tx, sink: sink.clone(), alive });
+        .spawn(move || decode_loop(rx, alive_worker, sink_worker));
+    *guard = Some(MirrorRuntime { device, video_tx, sink: sink.clone(), alive });
     sink
 }
 
@@ -449,14 +510,12 @@ pub fn create_sink(peer: DeviceId) -> Option<Arc<dyn MirrorSink>> {
         tracing::warn!("mirror_sink requested while mirror window is closed");
         return None;
     }
-    // Both video and audio calls from nectarlink-core share ONE SinkHandle & decode thread.
     Some(ensure_runtime(peer))
 }
 
 pub fn open(device: DeviceId, phone_name: &str) {
     let existing = OPEN_HWND.load(Ordering::Acquire);
     if existing != 0 {
-        // SAFETY: focuses already-open mirror window.
         unsafe {
             let h = HWND(existing as *mut _);
             let _ = ShowWindow(h, SW_SHOW);
@@ -468,11 +527,12 @@ pub fn open(device: DeviceId, phone_name: &str) {
     MUTED.store(!settings::get().mirror_audio, Ordering::Relaxed);
     LANDSCAPE.store(false, Ordering::Relaxed);
     GPU_ACTIVE.store(false, Ordering::Relaxed);
+    DROPPED_FRAMES.store(0, Ordering::Relaxed);
+    *PHONE_NAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(phone_name.to_owned());
     *LATEST_FRAME.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *STATUS_TEXT.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some("Waiting for phone screen stream…".into());
+        Some("Allow screen sharing on your phone…".into());
 
-    // SAFETY: creates resizable dark Win32 parent window + hidden child DXGI surface window.
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else { return };
         let parent_cls = w!("RustLink.Mirror");
@@ -546,7 +606,6 @@ pub fn open(device: DeviceId, phone_name: &str) {
         let _ = SetForegroundWindow(hwnd);
     }
 
-    // Create the single shared sink & worker before calling start_mirror so no packet races.
     let _ = ensure_runtime(device);
     tracing::info!(peer = %device, "starting phone screen mirror session");
     core_svc::start_mirror(device);
@@ -558,39 +617,35 @@ pub fn close() {
     GPU_ACTIVE.store(false, Ordering::Release);
     if let Some(rt) = RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).take() {
         rt.alive.store(false, Ordering::Release);
-        let _ = rt.tx.try_send(Packet::End);
+        *rt.sink.audio.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = rt.video_tx.try_send(VideoMsg::End);
         core_svc::stop_mirror(rt.device);
     }
     *LATEST_FRAME.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if raw != 0 {
-        // SAFETY: destroys open mirror window (also destroys child video HWND).
         unsafe {
             let _ = DestroyWindow(HWND(raw as *mut _));
         }
     }
 }
 
-fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
+fn decode_loop(rx: Receiver<VideoMsg>, alive: Arc<AtomicBool>, sink: Arc<SinkHandle>) {
     let mut decoder: Option<Decoder> = None;
     let mut presenter: Option<SwapChainPresenter> = None;
-    let mut audio_player: Option<Player> = None;
     let mut waiting_keyframe = true;
     let mut active_codec = String::from("h264");
     let mut decoder_failed = false;
-    let mut last_kf_req = Instant::now() - KEYFRAME_THROTTLE;
-    let mut frames_shown = 0u64;
 
-    let mut ask_kf = || {
-        if last_kf_req.elapsed() >= KEYFRAME_THROTTLE {
-            last_kf_req = Instant::now();
-            core_svc::request_mirror_keyframe(peer);
-        }
-    };
+    let mut total_frames = 0u64;
+    let mut win_frames = 0u64;
+    let mut win_decode_ms = 0f64;
+    let mut win_start = Instant::now();
+    let mut last_dropped = 0u64;
 
     while alive.load(Ordering::Acquire) {
         let Ok(pkt) = rx.recv() else { break };
         match pkt {
-            Packet::Config(cfg) => {
+            VideoMsg::Config(cfg) => {
                 let codec = if cfg.codec.is_empty() { "h264" } else { cfg.codec.as_str() };
                 active_codec = codec.to_owned();
                 presenter = None;
@@ -598,7 +653,7 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                     Ok(dec) => {
                         let mode = if dec.on_gpu() { "GPU" } else { "SW" };
                         tracing::info!(codec, mode, w = cfg.width, h = cfg.height, "mirror decoder ready");
-                        set_status(format!("Connecting {codec} ({mode})…"));
+                        set_status(format!("Waiting for first {codec} keyframe ({mode})…"));
                         decoder = Some(dec);
                         decoder_failed = false;
                     }
@@ -610,18 +665,18 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                     }
                 }
                 waiting_keyframe = true;
-                ask_kf();
+                sink.request_keyframe();
             }
-            Packet::Frame { keyframe, time_us, data } => {
+            VideoMsg::Frame { keyframe, time_us, data } => {
+                if decoder_failed {
+                    continue;
+                }
                 if waiting_keyframe && !keyframe {
-                    ask_kf();
+                    sink.request_keyframe();
                     continue;
                 }
                 if keyframe {
                     waiting_keyframe = false;
-                }
-                if decoder_failed {
-                    continue;
                 }
                 if decoder.is_none() {
                     match Decoder::new_gpu(&active_codec) {
@@ -632,14 +687,16 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                         }
                         Err(e) => {
                             set_status(format!("Decoder error ({active_codec}): {e}"));
-                            ask_kf();
+                            decoder_failed = true;
                             continue;
                         }
                     }
                 }
                 let Some(dec) = decoder.as_mut() else { continue };
+                let t0 = Instant::now();
                 match dec.decode_frames(&data, time_us) {
                     Ok(frames) => {
+                        win_decode_ms += t0.elapsed().as_secs_f64() * 1000.0;
                         if let Some(frame) = frames.into_iter().last() {
                             let mut presented_gpu = false;
                             let vhwnd_raw = VIDEO_HWND.load(Ordering::Acquire);
@@ -647,7 +704,6 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                                 && let Ok(Some((tex, idx))) = frame.gpu_surface()
                             {
                                 let vhwnd = HWND(vhwnd_raw as *mut _);
-                                // SAFETY: reads D3D11 device + texture dimensions from decoded GPU frame.
                                 let dev_opt = unsafe { tex.GetDevice().ok() };
                                 if let Some(dev) = dev_opt {
                                     let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -671,7 +727,6 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                                             Ok(rect) => {
                                                 *VIDEO_RECT.lock().unwrap_or_else(|e| e.into_inner()) = rect;
                                                 if !GPU_ACTIVE.swap(true, Ordering::AcqRel) {
-                                                    // SAFETY: show child DXGI HWND once first GPU frame is presented.
                                                     unsafe { let _ = ShowWindow(vhwnd, SW_SHOW); }
                                                 }
                                                 presented_gpu = true;
@@ -706,8 +761,10 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                                     }
                                 }
                             }
-                            frames_shown += 1;
-                            if frames_shown == 1 {
+
+                            total_frames += 1;
+                            win_frames += 1;
+                            if total_frames == 1 {
                                 tracing::info!(
                                     codec = %active_codec,
                                     gpu = presented_gpu,
@@ -715,6 +772,25 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                                     h = frame.height,
                                     "first mirror frame presented"
                                 );
+                                win_start = Instant::now();
+                            } else if win_start.elapsed() >= STATS_EVERY {
+                                let secs = win_start.elapsed().as_secs_f32().max(0.001);
+                                let fps = win_frames as f32 / secs;
+                                let avg_ms = win_decode_ms / win_frames as f64;
+                                let cur_drop = DROPPED_FRAMES.load(Ordering::Relaxed);
+                                let delta_drop = cur_drop - last_dropped;
+                                tracing::info!(
+                                    fps = format_args!("{fps:.1}"),
+                                    avg_decode_ms = format_args!("{avg_ms:.2}"),
+                                    dropped = delta_drop,
+                                    gpu = presented_gpu,
+                                    "mirror stats"
+                                );
+                                set_title_stats(frame.width, frame.height, fps, presented_gpu);
+                                win_frames = 0;
+                                win_decode_ms = 0.0;
+                                win_start = Instant::now();
+                                last_dropped = cur_drop;
                             }
                         }
                     }
@@ -722,28 +798,11 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                         tracing::warn!(codec = %active_codec, error = %e, "decode_frames failed");
                         set_status(format!("Decode error ({active_codec}): {e}"));
                         waiting_keyframe = true;
-                        ask_kf();
+                        sink.request_keyframe();
                     }
                 }
             }
-            Packet::AudioConfig(acfg) => {
-                audio_player = if !MUTED.load(Ordering::Relaxed) && settings::get().mirror_audio {
-                    Player::start(acfg.rate, acfg.channels as u16)
-                        .inspect_err(|e| tracing::warn!(error = %e, "mirror audio failed"))
-                        .ok()
-                } else {
-                    None
-                };
-            }
-            Packet::Audio(pcm) => {
-                if !MUTED.load(Ordering::Relaxed)
-                    && let Some(p) = &audio_player
-                {
-                    p.push(pcm);
-                }
-            }
-            Packet::AudioEnd => audio_player = None,
-            Packet::End => break,
+            VideoMsg::End => break,
         }
     }
     tracing::info!("mirror decode thread exiting");
@@ -770,7 +829,6 @@ fn toolbar_buttons(win_w: i32, win_h: i32) -> [(RECT, &'static str); 5] {
 
 fn paint_parent(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
-    // SAFETY: renders status text or GDI fallback frame above the slim dark toolbar.
     unsafe {
         let hdc = BeginPaint(hwnd, &mut ps);
         let mut rc = RECT::default();
@@ -830,7 +888,7 @@ fn paint_parent(hwnd: HWND) {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
-                    .unwrap_or_else(|| "Waiting for phone screen stream…".into());
+                    .unwrap_or_else(|| "Allow screen sharing on your phone…".into());
                 let f = theme::make_font(15, 500);
                 theme::draw_text(
                     hdc,
@@ -844,7 +902,6 @@ fn paint_parent(hwnd: HWND) {
             }
         }
 
-        // Slim Industrial Dark Rust toolbar
         theme::fill_rect(
             hdc,
             RECT { left: 0, top: area_h, right: rc.right, bottom: rc.bottom },
@@ -1054,7 +1111,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             core_svc::set_mirror_hwnd(None);
             if let Some(rt) = RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 rt.alive.store(false, Ordering::Release);
-                let _ = rt.tx.try_send(Packet::End);
+                *rt.sink.audio.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let _ = rt.video_tx.try_send(VideoMsg::End);
                 core_svc::stop_mirror(rt.device);
             }
             *LATEST_FRAME.lock().unwrap_or_else(|e| e.into_inner()) = None;

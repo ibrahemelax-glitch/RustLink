@@ -168,8 +168,8 @@ internal class ScreenEncoder(
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            // Keyframes when the PC asks; a periodic one heals the rest.
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10)
+            // Keyframes when the PC asks; a short periodic interval ensures fast recovery.
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             // A still screen still sends now and then, so the PC isn't stale.
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             // Real time, no reordering.
