@@ -330,7 +330,7 @@ fn compute_capabilities() -> Vec<String> {
         MIRROR_LISTEN_ASK.into(),
         MIRROR_VOLUME.into(),
     ];
-    if settings::get().mirror_hevc && win::h264::Decoder::supports_hardware("hevc") {
+    if settings::get().mirror_hevc && win::h264::Decoder::supports_hardware("h265") {
         caps.push(MIRROR_HEVC.into());
     }
     caps

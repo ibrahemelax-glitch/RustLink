@@ -576,6 +576,7 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
     let mut audio_player: Option<Player> = None;
     let mut waiting_keyframe = true;
     let mut active_codec = String::from("h264");
+    let mut decoder_failed = false;
     let mut last_kf_req = Instant::now() - KEYFRAME_THROTTLE;
     let mut frames_shown = 0u64;
 
@@ -599,11 +600,13 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                         tracing::info!(codec, mode, w = cfg.width, h = cfg.height, "mirror decoder ready");
                         set_status(format!("Connecting {codec} ({mode})…"));
                         decoder = Some(dec);
+                        decoder_failed = false;
                     }
                     Err(e) => {
                         tracing::error!(codec, error = %e, "failed to create mirror decoder");
                         set_status(format!("No {codec} decoder available: {e}"));
                         decoder = None;
+                        decoder_failed = true;
                     }
                 }
                 waiting_keyframe = true;
@@ -616,6 +619,9 @@ fn decode_loop(peer: DeviceId, rx: Receiver<Packet>, alive: Arc<AtomicBool>) {
                 }
                 if keyframe {
                     waiting_keyframe = false;
+                }
+                if decoder_failed {
+                    continue;
                 }
                 if decoder.is_none() {
                     match Decoder::new_gpu(&active_codec) {

@@ -345,7 +345,7 @@ fn paint(hwnd: HWND) {
                 theme::round_box(mem, fps_btn, 8, theme::ELEVATED, theme::BORDER);
                 theme::draw_text(mem, &fps_lbl, fps_btn, f_btn, theme::TEXT, true);
 
-                let hw_hevc = win::h264::Decoder::supports_hardware("hevc");
+                let hw_hevc = win::h264::Decoder::supports_hardware("h265");
                 theme::draw_text(
                     mem,
                     &format!(
